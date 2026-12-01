@@ -52,6 +52,8 @@ export declare function useStdio(useOptions?: StdIoOptions): WASIFeatureProvider
 interface DirectoryNode {
     readonly type: "dir";
     entries: Record<string, FSNode>;
+    /** Timestamps set explicitly through fd/path_filestat_set_times. */
+    times?: FileTimes;
 }
 /**
  * Represents a node in the file system that is a file.
@@ -59,6 +61,16 @@ interface DirectoryNode {
 interface FileNode {
     readonly type: "file";
     content: Uint8Array | Blob;
+    /** Timestamps set explicitly through fd/path_filestat_set_times. */
+    times?: FileTimes;
+}
+/**
+ * File timestamps in nanoseconds since the Unix epoch.
+ */
+interface FileTimes {
+    atim: bigint;
+    mtim: bigint;
+    ctim: bigint;
 }
 type CharacterDeviceNode = {
     readonly type: "character";

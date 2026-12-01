@@ -49,6 +49,14 @@ export class WASIAbi {
      * I/O error.
      */
     static readonly WASI_ERRNO_IO = 29;
+    /**
+     * Directory not empty.
+     */
+    static readonly WASI_ERRNO_NOTEMPTY = 55;
+    /**
+     * Operation not permitted.
+     */
+    static readonly WASI_ERRNO_PERM = 63;
 
     /**
      * The file descriptor or file refers to a character device inode.

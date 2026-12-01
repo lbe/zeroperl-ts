@@ -2587,3 +2587,154 @@ describe("getPerlVersion with custom fetch", () => {
 		expect(version).toBe(BUNDLED_PERL_VERSION);
 	});
 });
+
+describe("File metadata operations", () => {
+	async function runWithFs(fs: MemoryFileSystem, code: string) {
+		let output = "";
+		const perl = await ZeroPerl.create({
+			fileSystem: fs,
+			stdout: (data) => {
+				output += typeof data === "string" ? data : new TextDecoder().decode(data);
+			},
+		});
+		const result = await perl.eval(code);
+		perl.flush();
+		perl.dispose();
+		return { result, output };
+	}
+
+	function fileText(fs: MemoryFileSystem, path: string): string | null {
+		const node = fs.lookup(path) as { type: string; content?: Uint8Array } | null;
+		if (!node || node.type !== "file" || !(node.content instanceof Uint8Array)) return null;
+		return new TextDecoder().decode(node.content);
+	}
+
+	it("should set atime and mtime with utime by path", async () => {
+		const fs = new MemoryFileSystem({ "/": "" });
+		fs.addFile("/t.txt", "x");
+		const { result, output } = await runWithFs(fs, `
+			utime(1700000000, 1705320000, '/t.txt') or die "utime: $!";
+			my @st = stat('/t.txt') or die "stat: $!";
+			print "$st[8] $st[9]";
+		`);
+		expectSuccess(result);
+		expect(output).toBe("1700000000 1705320000");
+	});
+
+	it("should set times to now when utime gets undef", async () => {
+		const fs = new MemoryFileSystem({ "/": "" });
+		fs.addFile("/t.txt", "x");
+		const before = Math.floor(Date.now() / 1000);
+		const { result, output } = await runWithFs(fs, `
+			utime(undef, undef, '/t.txt') or die "utime: $!";
+			print +(stat('/t.txt'))[9];
+		`);
+		expectSuccess(result);
+		const mtime = Number(output);
+		expect(mtime).toBeGreaterThanOrEqual(before - 1);
+		expect(mtime).toBeLessThanOrEqual(Math.floor(Date.now() / 1000) + 1);
+	});
+
+	it("should fail utime for a missing file", async () => {
+		const fs = new MemoryFileSystem({ "/": "" });
+		const { result, output } = await runWithFs(fs, `
+			my $n = utime(1, 1, '/missing.txt');
+			print "$n:", ($!{ENOENT} || $! =~ /No such file/ ? "ENOENT" : "$!");
+		`);
+		expectSuccess(result);
+		expect(output).toBe("0:ENOENT");
+	});
+
+	it("should rename a file", async () => {
+		const fs = new MemoryFileSystem({ "/": "" });
+		fs.addFile("/a.txt", "alpha");
+		const { result, output } = await runWithFs(fs, `
+			rename('/a.txt', '/b.txt') or die "rename: $!";
+			print -e '/a.txt' ? "old-exists" : "old-gone";
+		`);
+		expectSuccess(result);
+		expect(output).toBe("old-gone");
+		expect(fileText(fs, "/b.txt")).toBe("alpha");
+		expect(fs.lookup("/a.txt")).toBeNull();
+	});
+
+	it("should rename over an existing file and keep the moved file's times", async () => {
+		const fs = new MemoryFileSystem({ "/": "" });
+		fs.addFile("/tmp.txt", "new");
+		fs.addFile("/dst.txt", "old");
+		const { result, output } = await runWithFs(fs, `
+			utime(1705320000, 1705320000, '/tmp.txt') or die "utime: $!";
+			rename('/tmp.txt', '/dst.txt') or die "rename: $!";
+			open my $fh, '<', '/dst.txt' or die "open: $!";
+			my $c = <$fh>;
+			close $fh;
+			print "$c ", (stat('/dst.txt'))[9];
+		`);
+		expectSuccess(result);
+		expect(output).toBe("new 1705320000");
+		expect(fs.lookup("/tmp.txt")).toBeNull();
+	});
+
+	it("should rename into a subdirectory", async () => {
+		const fs = new MemoryFileSystem({ "/": "" });
+		fs.addFile("/a.txt", "alpha");
+		fs.ensureDir("/sub");
+		const { result } = await runWithFs(fs, `rename('/a.txt', '/sub/a.txt') or die "rename: $!";`);
+		expectSuccess(result);
+		expect(fileText(fs, "/sub/a.txt")).toBe("alpha");
+	});
+
+	it("should refuse to rename a file over a directory", async () => {
+		const fs = new MemoryFileSystem({ "/": "" });
+		fs.addFile("/a.txt", "alpha");
+		fs.ensureDir("/d");
+		const { result, output } = await runWithFs(fs, `print rename('/a.txt', '/d') ? "ok" : "failed";`);
+		expectSuccess(result);
+		expect(output).toBe("failed");
+		expect(fileText(fs, "/a.txt")).toBe("alpha");
+	});
+
+	it("should fail to rename a missing file", async () => {
+		const fs = new MemoryFileSystem({ "/": "" });
+		const { result, output } = await runWithFs(fs, `print rename('/nope', '/x') ? "ok" : "failed";`);
+		expectSuccess(result);
+		expect(output).toBe("failed");
+	});
+
+	it("should unlink a file", async () => {
+		const fs = new MemoryFileSystem({ "/": "" });
+		fs.addFile("/a.txt", "alpha");
+		const { result, output } = await runWithFs(fs, `
+			my $n = unlink('/a.txt');
+			print "$n ", (-e '/a.txt' ? "exists" : "gone");
+		`);
+		expectSuccess(result);
+		expect(output).toBe("1 gone");
+		expect(fs.lookup("/a.txt")).toBeNull();
+	});
+
+	it("should fail to unlink a missing file or a directory", async () => {
+		const fs = new MemoryFileSystem({ "/": "" });
+		fs.ensureDir("/d");
+		const { result, output } = await runWithFs(fs, `print unlink('/missing'), unlink('/d');`);
+		expectSuccess(result);
+		expect(output).toBe("00");
+		expect(fs.lookup("/d")).not.toBeNull();
+	});
+
+	it("should open the new file after a path was replaced while an old handle is open", async () => {
+		const fs = new MemoryFileSystem({ "/": "" });
+		fs.addFile("/f.txt", "old");
+		fs.addFile("/n.txt", "new");
+		const { result, output } = await runWithFs(fs, `
+			open my $old, '<', '/f.txt' or die "open old: $!";
+			rename('/n.txt', '/f.txt') or die "rename: $!";
+			open my $cur, '<', '/f.txt' or die "open new: $!";
+			my $a = <$old>;
+			my $b = <$cur>;
+			print "$a $b";
+		`);
+		expectSuccess(result);
+		expect(output).toBe("old new");
+	});
+});

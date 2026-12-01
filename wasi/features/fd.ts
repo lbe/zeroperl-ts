@@ -202,6 +202,8 @@ type FileDescriptor = number;
 interface DirectoryNode {
   readonly type: "dir";
   entries: Record<string, FSNode>;
+  /** Timestamps set explicitly through fd/path_filestat_set_times. */
+  times?: FileTimes;
 }
 
 /**
@@ -210,6 +212,17 @@ interface DirectoryNode {
 interface FileNode {
   readonly type: "file";
   content: Uint8Array | Blob;
+  /** Timestamps set explicitly through fd/path_filestat_set_times. */
+  times?: FileTimes;
+}
+
+/**
+ * File timestamps in nanoseconds since the Unix epoch.
+ */
+interface FileTimes {
+  atim: bigint;
+  mtim: bigint;
+  ctim: bigint;
 }
 
 type CharacterDeviceNode =
@@ -532,7 +545,10 @@ export function useMemoryFS(
       useOptions.withFileSystem || new MemoryFileSystem(wasiOptions.preopens);
     const files: { [fd: FileDescriptor]: OpenFile } = {};
 
-    function getFileTimes(node: FSNode): { atim: bigint; mtim: bigint; ctim: bigint } {
+    function getFileTimes(node: FSNode): FileTimes {
+      if ((node.type === "file" || node.type === "dir") && node.times) {
+        return { ...node.times };
+      }
       if (node.type === "file" && node.content instanceof Blob) {
         const mtimNs = BigInt((node.content as File).lastModified ?? Date.now()) * 1_000_000n;
         return { atim: mtimNs, mtim: mtimNs, ctim: mtimNs };
@@ -584,6 +600,83 @@ export function useMemoryFS(
         return file.content.size;
       }
       return file.content.byteLength;
+    }
+
+    // fstflags bits from the WASI preview1 specification.
+    const FSTFLAGS_ATIM = 1 << 0;
+    const FSTFLAGS_ATIM_NOW = 1 << 1;
+    const FSTFLAGS_MTIM = 1 << 2;
+    const FSTFLAGS_MTIM_NOW = 1 << 3;
+
+    /**
+     * Applies a filestat_set_times request to a node.
+     * Returns a WASI errno.
+     */
+    function setFileTimes(
+      node: FSNode,
+      atim: bigint,
+      mtim: bigint,
+      fstFlags: number
+    ): number {
+      if (node.type === "character") return WASIAbi.WASI_ERRNO_INVAL;
+      if (
+        (fstFlags & FSTFLAGS_ATIM && fstFlags & FSTFLAGS_ATIM_NOW) ||
+        (fstFlags & FSTFLAGS_MTIM && fstFlags & FSTFLAGS_MTIM_NOW)
+      ) {
+        return WASIAbi.WASI_ERRNO_INVAL;
+      }
+      const now = BigInt(Date.now()) * 1_000_000n;
+      const next: FileTimes = { ...getFileTimes(node) };
+      if (fstFlags & FSTFLAGS_ATIM) next.atim = BigInt(atim);
+      if (fstFlags & FSTFLAGS_ATIM_NOW) next.atim = now;
+      if (fstFlags & FSTFLAGS_MTIM) next.mtim = BigInt(mtim);
+      if (fstFlags & FSTFLAGS_MTIM_NOW) next.mtim = now;
+      if (fstFlags & (FSTFLAGS_ATIM | FSTFLAGS_ATIM_NOW | FSTFLAGS_MTIM | FSTFLAGS_MTIM_NOW)) {
+        next.ctim = now;
+      }
+      node.times = next;
+      return WASIAbi.WASI_ESUCCESS;
+    }
+
+    /**
+     * Joins a directory fd's guest path with a relative path.
+     */
+    function joinGuestPath(dirEntry: OpenFile, relPath: string): string {
+      return dirEntry.path.endsWith("/")
+        ? dirEntry.path + relPath
+        : `${dirEntry.path}/${relPath}`;
+    }
+
+    /**
+     * Normalizes a guest path for comparison with open file entries.
+     */
+    function canonicalGuestPath(guestPath: string): string {
+      const collapsed = `/${guestPath}`.replace(/\/+/g, "/");
+      return collapsed === "/" ? collapsed : collapsed.replace(/\/+$/, "");
+    }
+
+    /**
+     * Stops open descriptors from being reused by path after the file at
+     * that path is removed or replaced. The descriptors stay valid and keep
+     * their node, as an unlinked file stays readable on POSIX systems.
+     */
+    function detachOpenPath(guestPath: string): void {
+      const target = canonicalGuestPath(guestPath);
+      for (const fd in files) {
+        const entry = files[fd];
+        if (entry && !entry.isPreopen && canonicalGuestPath(entry.path) === target) {
+          entry.path = "";
+        }
+      }
+    }
+
+    /**
+     * Looks up the directory fd used by the path_* calls.
+     */
+    function getDirEntry(fd: number): OpenFile | null {
+      const entry = getFileFromFD(fd);
+      if (!entry || entry.node.type !== "dir") return null;
+      return entry;
     }
 
     return {
@@ -1017,6 +1110,118 @@ export function useMemoryFS(
 
         const { atim, mtim, ctim } = getFileTimes(node);
         abi.writeFilestat(view, buf, filetype, BigInt(size), atim, mtim, ctim);
+        return WASIAbi.WASI_ESUCCESS;
+      },
+
+      fd_filestat_set_times: (
+        fd: number,
+        atim: bigint,
+        mtim: bigint,
+        fstFlags: number
+      ) => {
+        const entry = getFileFromFD(fd);
+        if (!entry) return WASIAbi.WASI_ERRNO_BADF;
+        return setFileTimes(entry.node, atim, mtim, fstFlags);
+      },
+
+      path_filestat_set_times: (
+        fd: number,
+        _flags: number,
+        pathPtr: number,
+        pathLen: number,
+        atim: bigint,
+        mtim: bigint,
+        fstFlags: number
+      ) => {
+        const view = memoryView();
+        const dirEntry = getFileFromFD(fd);
+        if (!dirEntry) return WASIAbi.WASI_ERRNO_BADF;
+        if (dirEntry.node.type !== "dir") return WASIAbi.WASI_ERRNO_NOTDIR;
+
+        const relPath = abi.readString(view, pathPtr, pathLen);
+        const node = fileSystem.lookup(joinGuestPath(dirEntry, relPath));
+        if (!node) return WASIAbi.WASI_ERRNO_NOENT;
+        return setFileTimes(node, atim, mtim, fstFlags);
+      },
+
+      path_rename: (
+        oldFd: number,
+        oldPathPtr: number,
+        oldPathLen: number,
+        newFd: number,
+        newPathPtr: number,
+        newPathLen: number
+      ) => {
+        const view = memoryView();
+        const oldDir = getFileFromFD(oldFd);
+        const newDir = getFileFromFD(newFd);
+        if (!oldDir || !newDir) return WASIAbi.WASI_ERRNO_BADF;
+        if (!getDirEntry(oldFd) || !getDirEntry(newFd)) {
+          return WASIAbi.WASI_ERRNO_NOTDIR;
+        }
+
+        const oldPath = joinGuestPath(oldDir, abi.readString(view, oldPathPtr, oldPathLen));
+        const newPath = joinGuestPath(newDir, abi.readString(view, newPathPtr, newPathLen));
+
+        const node = fileSystem.lookup(oldPath);
+        if (!node) return WASIAbi.WASI_ERRNO_NOENT;
+        if (node.type === "character") return WASIAbi.WASI_ERRNO_INVAL;
+
+        if (canonicalGuestPath(oldPath) === canonicalGuestPath(newPath)) {
+          return WASIAbi.WASI_ESUCCESS;
+        }
+
+        const existing = fileSystem.lookup(newPath);
+        if (existing) {
+          if (existing.type === "dir" && node.type !== "dir") {
+            return WASIAbi.WASI_ERRNO_ISDIR;
+          }
+          if (existing.type !== "dir" && node.type === "dir") {
+            return WASIAbi.WASI_ERRNO_NOTDIR;
+          }
+          if (existing.type === "dir" && Object.keys(existing.entries).length > 0) {
+            return WASIAbi.WASI_ERRNO_NOTEMPTY;
+          }
+          if (existing.type === "character") return WASIAbi.WASI_ERRNO_INVAL;
+        }
+
+        const newParent = fileSystem.lookup(
+          canonicalGuestPath(newPath).replace(/\/[^/]*$/, "") || "/"
+        );
+        if (!newParent) return WASIAbi.WASI_ERRNO_NOENT;
+        if (newParent.type !== "dir") return WASIAbi.WASI_ERRNO_NOTDIR;
+
+        detachOpenPath(newPath);
+        fileSystem.setNode(newPath, node);
+        fileSystem.removeFile(oldPath);
+        for (const key in files) {
+          const entry = files[key];
+          if (
+            entry &&
+            !entry.isPreopen &&
+            entry.path &&
+            canonicalGuestPath(entry.path) === canonicalGuestPath(oldPath)
+          ) {
+            entry.path = canonicalGuestPath(newPath);
+          }
+        }
+        return WASIAbi.WASI_ESUCCESS;
+      },
+
+      path_unlink_file: (fd: number, pathPtr: number, pathLen: number) => {
+        const view = memoryView();
+        const dirEntry = getFileFromFD(fd);
+        if (!dirEntry) return WASIAbi.WASI_ERRNO_BADF;
+        if (dirEntry.node.type !== "dir") return WASIAbi.WASI_ERRNO_NOTDIR;
+
+        const guestPath = joinGuestPath(dirEntry, abi.readString(view, pathPtr, pathLen));
+        const node = fileSystem.lookup(guestPath);
+        if (!node) return WASIAbi.WASI_ERRNO_NOENT;
+        if (node.type === "dir") return WASIAbi.WASI_ERRNO_ISDIR;
+        if (node.type === "character") return WASIAbi.WASI_ERRNO_PERM;
+
+        detachOpenPath(guestPath);
+        fileSystem.removeFile(guestPath);
         return WASIAbi.WASI_ESUCCESS;
       },
     };
