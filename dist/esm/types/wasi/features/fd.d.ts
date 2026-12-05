@@ -1,3 +1,13 @@
+/*!
+ * Modified by lbe in the fork https://github.com/lbe/zeroperl-ts.
+ * Original: zeroperl-ts by 6over3, https://github.com/6over3/zeroperl-ts,
+ * licensed under the Apache License, Version 2.0 (see LICENSE).
+ *
+ * Changes:
+ * - 2026-12-01: MemoryFileSystem stores file times and implements
+ *   fd_filestat_set_times, path_filestat_set_times, path_rename and
+ *   path_unlink_file.
+ */
 import type { WASIFeatureProvider } from "../options";
 interface FdEntry {
     writev(iovs: Uint8Array[]): number;

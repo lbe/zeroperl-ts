@@ -14,6 +14,16 @@
  * limitations under the License.
  */
 
+/*!
+ * Modified by lbe in the fork https://github.com/lbe/zeroperl-ts.
+ * Original: zeroperl-ts by 6over3, https://github.com/6over3/zeroperl-ts,
+ * licensed under the Apache License, Version 2.0 (see LICENSE).
+ *
+ * Changes:
+ * - 2026-12-05: instantiate compiles each source once and reuses the
+ *   compiled module.
+ */
+
 const DATA_ADDR: number = 16;
 const DATA_START: number = DATA_ADDR + 8;
 
@@ -218,6 +228,11 @@ export class Instance extends WebAssembly.Instance {
 
 Object.defineProperty(Instance.prototype, "exports", { enumerable: true });
 
+// Compiled modules by source. Compiling once lets every instance share the
+// engine's compiled and optimized code; compiling the same source again for
+// each instance repeats that work and delays later compiles.
+const COMPILED_MODULES = new WeakMap<ArrayBufferLike, WebAssembly.Module>();
+
 /**
  * Instantiate a WebAssembly module with asyncify support.
  *
@@ -231,12 +246,17 @@ export async function instantiate(
 	options?: AsyncifyOptions,
 ): Promise<WebAssembly.WebAssemblyInstantiatedSource> {
 	const state = new Asyncify(options);
-	const result = await WebAssembly.instantiate(
-		source,
+	let module = COMPILED_MODULES.get(source);
+	if (!module) {
+		module = await WebAssembly.compile(source as ArrayBuffer);
+		COMPILED_MODULES.set(source, module);
+	}
+	const instance = await WebAssembly.instantiate(
+		module,
 		state.wrapImports(imports),
 	);
-	state.init(result.instance, imports);
-	return result;
+	state.init(instance, imports);
+	return { module, instance };
 }
 
 /**

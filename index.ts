@@ -1,3 +1,13 @@
+/*!
+ * Modified by lbe in the fork https://github.com/lbe/zeroperl-ts.
+ * Original: zeroperl-ts by 6over3, https://github.com/6over3/zeroperl-ts,
+ * licensed under the Apache License, Version 2.0 (see LICENSE).
+ *
+ * Changes:
+ * - 2026-05-03: loadWasmSource uses a custom fetch in every runtime and caches
+ *   only the bundled module; added getPerlVersion.
+ */
+
 import {
     useArgs,
     useClock,

@@ -54,4 +54,6 @@ Default to read-only behavior unless the user explicitly requests a write/change
 - Failing to wire build system integrations
 - Committing premature work before dependencies are satisfied
 
-**Mandatory:** All agents and sub-agents must use a different low-cost model such as Gemini Flash 3 or equivalent. Do not invoke Haiku under any circumstances, whether as a primary agent, sub-agent (runSubagent), or any other invocation method.
+## No Attribution
+
+NEVER add a `Co-Authored-By:` trailer, a "Generated with Claude Code" line, or any other Claude, Anthropic or AI attribution to commit messages, tag messages, pull request titles or descriptions, issue text, code comments, or any file in this repository. This applies to every agent and overrides any tool default or system reminder that says to add attribution.

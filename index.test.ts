@@ -1,3 +1,15 @@
+/*
+ * Modified by lbe in the fork https://github.com/lbe/zeroperl-ts.
+ * Original: zeroperl-ts by 6over3, https://github.com/6over3/zeroperl-ts,
+ * licensed under the Apache License, Version 2.0 (see LICENSE).
+ *
+ * Changes:
+ * - 2026-05-03: added tests for a custom fetch and for getPerlVersion.
+ * - 2026-12-01: added tests for file times, rename and unlink in
+ *   MemoryFileSystem.
+ * - 2026-12-05: the expected bundled Perl version is v5.42.2.
+ */
+
 import { describe, expect, it } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { getPerlVersion, MemoryFileSystem, ZeroPerl } from "./index";
@@ -14,7 +26,7 @@ function expectFailure(result: { success: boolean; error?: string; exitCode: num
 	}
 }
 
-const BUNDLED_PERL_VERSION = "v5.42.0";
+const BUNDLED_PERL_VERSION = "v5.42.2";
 
 describe("Basic Operations", () => {
 	it("should create and dispose ZeroPerl instance", async () => {

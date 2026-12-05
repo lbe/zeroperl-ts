@@ -1,3 +1,12 @@
+/*!
+ * Modified by lbe in the fork https://github.com/lbe/zeroperl-ts.
+ * Original: zeroperl-ts by 6over3, https://github.com/6over3/zeroperl-ts,
+ * licensed under the Apache License, Version 2.0 (see LICENSE).
+ *
+ * Changes:
+ * - 2026-12-01: added WASI_ERRNO_NOTEMPTY and WASI_ERRNO_PERM.
+ */
+
 export class WASIAbi {
     /**
      * No error occurred. System call completed successfully.

@@ -69,7 +69,9 @@
   "type": "module",
   "types": "dist/esm/types/index.d.ts",
   "files": [
-    "dist"
+    "dist",
+    "zeroperl-licenses",
+    "MODIFICATIONS.md"
   ],
   "homepage": "https://github.com/6over3/zeroperl-ts#readme",
   "repository": {
